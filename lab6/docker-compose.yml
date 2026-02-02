@@ -1,0 +1,105 @@
+services:
+  nginx:
+    image: nginx:1.25
+    container_name: demo_nginx
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - front_net
+      - back_net
+    restart: always
+
+  app:
+    build: ./app
+    container_name: demo_app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      REDIS_HOST: ${REDIS_HOST}
+    networks:
+      - back_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: always
+
+  db:
+    image: mariadb:12.1
+    container_name: demo_db
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - back_net
+    healthcheck:
+      # ВАЖЛИВО: CMD-SHELL + start_period, щоб пароль підставлявся і БД встигла ініціалізуватися
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 -uroot -p$MARIADB_ROOT_PASSWORD --silent || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    restart: always
+
+  redis:
+    image: redis:7
+    container_name: demo_redis
+    networks:
+      - back_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: always
+
+  backup:
+    image: mariadb:12.1
+    container_name: demo_backup
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - backups:/backup
+    networks:
+      - back_net
+    # Разовий дамп при старті
+    entrypoint: >
+      bash -c "
+      echo 'Waiting 5s for safety...' &&
+      sleep 5 &&
+      mariadb-dump -h db -u$DB_USER -p$DB_PASSWORD $DB_NAME > /backup/dump.sql &&
+      echo 'Backup done: /backup/dump.sql'
+      "
+    restart: "no"
+
+volumes:
+  db_data:
+  backups:
+
+networks:
+  front_net:
+  back_net:
